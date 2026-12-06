@@ -1,6 +1,20 @@
 import { describe, type Engine, expect, mock, test } from 'claude-code/testing';
 import type { On, SessionMessage } from 'claude-code';
 
+type Block = { type: string; [field: string]: unknown };
+
+/** Rows in Messages API form, as `$.session.messages({ as: "api" })` answers. */
+function toApi(rows: readonly SessionMessage[]): { role: 'user' | 'assistant'; content: Block[] }[] {
+  return rows.map((m) => ({
+    role: m.role,
+    content: [
+      ...(m.text ? [{ type: 'text', text: m.text }] : []),
+      ...m.toolUses.map((u) => ({ type: 'tool_use', id: u.tool_use_id, name: u.tool, input: u.input })),
+      ...(m.toolResults ?? []).map((r) => ({ type: 'tool_result', tool_use_id: r.tool_use_id, content: r.text, is_error: r.isError })),
+    ],
+  }));
+}
+
 // The conversation a compaction runs over: a prompt, five long reads, then ten quick calls.
 function conversation(): SessionMessage[] {
   const messages: SessionMessage[] = [{ role: 'user', text: 'Fix the failing test in src/app.ts.', toolUses: [] }];
@@ -31,8 +45,10 @@ function world(
     failWrite?: string;
     noSession?: boolean;
     hang?: boolean;
-    /** What `$.session.messages()` answers (the meter's transcript); `conversation()` by default. */
+    /** What the context holds, which `$.session.messages({ as: "api" })` answers (the meter's input); `conversation()` by default. */
     messages?: () => SessionMessage[];
+    /** What `$.session.messages()` answers: the whole transcript; `messages` by default. */
+    transcript?: () => SessionMessage[];
   } = {},
 ): World {
   mock.env(on, { HOME: '/Users/tester', ...options.env });
@@ -49,7 +65,10 @@ function world(
     w.status.push(e.text);
     return { value: undefined };
   });
-  on('session.messages', () => ({ value: (options.messages ?? conversation)() }));
+  on('session.messages', (_$, e) => {
+    const context = (options.messages ?? conversation)();
+    return { value: e.as === 'api' ? toApi(context) : (options.transcript?.() ?? context) };
+  });
   on('session.measure', (_$, e) => ({ changed: e.changed }));
   on('fs.write', (_$, e) => {
     if (options.failWrite && e.path.includes(options.failWrite)) return { deny: 'EACCES' };
@@ -398,6 +417,28 @@ describe('meter', () => {
     after = result.messages as SessionMessage[];
     await $.session.measure(MEASURE);
     expect(w.status.at(-1)).toBeUndefined();
+  });
+
+  test('history an earlier compaction removed is not counted: only what the context holds', async ($, on) => {
+    const summary: SessionMessage = { role: 'user', text: 'This session is being continued from a previous conversation. Summary: …', toolUses: [] };
+    const now = conversation().slice(-12);
+    const w = world(on, { messages: () => [summary, ...now], transcript: () => [...conversation(), ...conversation(), summary, ...now] });
+    await $.session.measure(MEASURE);
+    expect(w.status.at(-1)).toBeUndefined();
+  });
+
+  test('what the engine attaches at request time (files re-read after a compaction) is not counted: /fc never receives it', async ($, on) => {
+    const attached: SessionMessage = { role: 'user', text: `<system-reminder>\nResult of calling the Read tool:\n${'restored line\n'.repeat(3000)}</system-reminder>`, toolUses: [] };
+    const now = conversation().slice(-12);
+    const w = world(on, { messages: () => [now[0]!, attached, ...now.slice(1)] });
+    await $.session.measure(MEASURE);
+    expect(w.status.at(-1)).toBeUndefined();
+  });
+
+  test('never more than the context holds', { options: { meter: 'statusline' } }, async ($, on) => {
+    const w = world(on);
+    await $.session.measure({ ...MEASURE, context: { window: 400_000, tokens: 3_000 } });
+    expect(w.files.get(FILE)).toBe('3000');
   });
 
   test('off: no file, no line', { options: { meter: 'off' } }, async ($, on) => {

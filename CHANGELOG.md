@@ -2,6 +2,15 @@
 
 What changed in each version, and anything you need to do when you update. Update with `claude plugin marketplace update fast-compact && claude plugin update fast-compact@fast-compact`, then restart Claude Code or run `/reload-plugins`.
 
+## 0.3.1 — 2026-12-07
+
+### Fixed
+
+- The meter overstated what `/fc` frees once a session had been compacted. It measured the whole transcript, history that earlier compactions had already removed included, so the status line could show −42% when `/fc` would free about 3%. It now measures only what the context holds.
+- It also no longer counts what Claude Code attaches to each request (files it re-reads after a compaction, tool and skill listings): `/fc` can't cut those. The meter now stays at or under what `/fc` frees, and never shows more tokens than the context holds.
+
+Nothing to do on update. If your status line reads the meter file, its number is right from now on.
+
 ## 0.3.0 — 2026-10-15
 
 ### New

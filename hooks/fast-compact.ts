@@ -12,6 +12,7 @@
  */
 import type { EngineInterface, PluginOptions, Register } from 'claude-code';
 import { applyCuts, decide, estimate, fresh, freshBatches, mostFreed, sizeOf, type Decision, type Estimate, type JevAccess } from '../src/compact.js';
+import { fromApi, withoutHostText } from '../src/api.js';
 import { DEFAULT_MODEL, ENDPOINTS, type Provider } from '../src/jev.js';
 import { DEFAULT_OPTIONS, type Cut, type Message, type Options } from '../src/types.js';
 
@@ -250,14 +251,19 @@ export const register: Register = (on, options) => {
 
   // After each turn: what /fc would free now, worked out without Jev, so no
   // request is made. A measurement where only the rate limits or the cost moved
-  // leaves the line as it is, sparing a read of the whole transcript.
+  // leaves the line as it is, sparing a read of the conversation. The API form
+  // is what the context holds; the rows form is the whole transcript, history
+  // earlier compactions removed included. The host's text in it is left out
+  // (see withoutHostText), and the estimate never shows more than the context
+  // holds.
   on('session.measure', async ($, e, next) => {
     const result = await next(e);
     if (settings.meter !== 'off' && missed) await showMeter($, settings.meter, undefined);
     else if (settings.meter !== 'off' && e.changed.includes('context')) {
       const freed = await $.session
-        .messages()
-        .then((messages) => estimate(messages as readonly Message[], settings.options))
+        .messages({ as: 'api' })
+        .then((messages) => estimate(withoutHostText(fromApi(messages)), settings.options))
+        .then((f) => (e.context.tokens !== undefined && f.tokens > e.context.tokens ? { ...f, tokens: e.context.tokens } : f))
         .catch(() => undefined);
       const shown = freed && freed.tokens >= METER_MIN_TOKENS ? freed : undefined;
       await showMeter($, settings.meter, shown, e.context.window, lines < METER_HINTS);
